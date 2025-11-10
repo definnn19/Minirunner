@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Mini Runner — HTML5 Prototype</title>
+<style>
+  html,body { height:100%; margin:0; font-family: Inter, system-ui, sans-serif; background: linear-gradient(#87CEEB, #eaf6ff); display:flex; align-items:center; justify-content:center; }
+  #gameContainer { width:100%; max-width:700px; aspect-ratio: 9/16; position:relative; box-shadow:0 10px 30px rgba(0,0,0,0.15); border-radius:12px; overflow:hidden; background:#7ec0ee;}
+  canvas { width:100%; height:100%; display:block; background: linear-gradient(#bfe9ff, #7ec0ee); }
+  .ui {
+    position:absolute; left:12px; top:12px; color:#033; text-shadow:0 1px 0 rgba(255,255,255,0.6);
+    display:flex; gap:12px; align-items:center; z-index:10;
+  }
+  .ui .score { font-weight:700; font-size:18px; background:rgba(255,255,255,0.7); padding:6px 8px; border-radius:8px; }
+  .ui .high { font-size:13px; background:rgba(255,255,255,0.6); padding:6px 8px; border-radius:8px; }
+  #gameOver { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; z-index:20; pointer-events:none; }
+  #gameOver .panel { pointer-events:auto; background:rgba(255,255,255,0.98); padding:20px; border-radius:12px; text-align:center; box-shadow:0 8px 30px rgba(0,0,0,0.2); }
+  #gameOver h2 { margin:0 0 8px 0; }
+  #gameOver button { margin-top:12px; padding:8px 14px; font-weight:700; border-radius:8px; border:0; cursor:pointer; background:#1e90ff; color:white; }
+  /* mobile control buttons */
+  .controls { position:absolute; bottom:12px; left:50%; transform:translateX(-50%); display:flex; gap:12px; z-index:12; }
+  .btn { width:58px; height:58px; border-radius:12px; background:rgba(255,255,255,0.85); display:flex; align-items:center; justify-content:center; font-weight:700; box-shadow:0 6px 18px rgba(0,0,0,0.12); user-select:none; }
+  .small { width:46px; height:46px; }
+  .note { position:absolute; bottom:12px; right:12px; background:rgba(255,255,255,0.8); padding:6px 8px; border-radius:8px; font-size:12px; z-index:12; }
+</style>
+</head>
+<body>
+  <div id="gameContainer">
+    <canvas id="game"></canvas>
+
+    <div class="ui">
+      <div class="score" id="score">Score: 0</div>
+      <div class="high" id="high">High: 0</div>
+    </div>
+
+    <div class="controls" id="controls">
+      <div class="btn" id="btnLeft">◀</div>
+      <div class="btn small" id="btnJump">▲</div>
+      <div class="btn" id="btnRight">▶</div>
+    </div>
+
+    <div class="note">Kontrol: ← → / swipe / tap</div>
+
+    <div id="gameOver" style="display:none">
+      <div class="panel" id="panel">
+        <h2 id="goTitle">Game Over</h2>
+        <p id="finalScore">Skor: 0</p>
+        <button id="restartBtn">Main Lagi</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+/*
+  Mini Runner - HTML5 Canvas prototype
+  Author: ChatGPT
+  Controls:
+   - Keyboard: ArrowLeft/ArrowRight/ArrowUp or A/D/W
+   - Mobile: swipe left/right to change lane, tap jump or use buttons
+*/
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let W = 720, H = 1280; // internal resolution
+canvas.width = W; canvas.height = H;
+
+// UI elements
+const scoreEl = document.getElementById('score');
+const highEl = document.getElementById('high');
+const gameOverDiv = document.getElementById('gameOver');
+const finalScore = document.getElementById('finalScore');
+const restartBtn = document.getElementById('restartBtn');
+const btnLeft = document.getElementById('btnLeft');
+const btnRight = document.getElementById('btnRight');
+const btnJump = document.getElementById('btnJump');
+
+let lastTime = 0;
+let delta = 0;
+let running = true;
+let gameState = 'playing'; // playing, over
+
+// Lanes
+const lanes = [W*0.22, W*0.5, W*0.78]; // x centers for 3 lanes
+const laneWidth = 160;
+
+// Player
+const player = {
+  lane:1, // 0-left,1-mid,2-right
+  x: lanes[1],
+  y: H - 260, // baseline ground pos
+  z:0, // vertical offset for jump
+  vy:0,
+  width: 80,
+  height: 120,
+  onGround: true,
+  color: '#073b54'
+};
+
+// Physics
+const gravity = 2600; // px/s^2
+const jumpSpeed = -1100;
+
+// Game variables
+let scrollSpeed = 600; // how fast obstacles move down (px/s)
+let distance = 0;
+let score = 0;
+let highscore = parseInt(localStorage.getItem('miniRunnerHigh') || '0', 10) || 0;
+
+highEl.textContent = 'High: ' + highscore;
+
+// Entities
+let obstacles = []; // {lane, y, w, h}
+let coins = []; // {lane, y, r}
+let spawnTimer = 0;
+let spawnInterval = 0.9; // seconds initial
+let coinTimer = 0;
+let coinInterval = 0.6;
+
+// Utility
+function randRange(a,b){ return a + Math.random()*(b-a); }
+function now(){ return performance.now()/1000; }
+
+// Reset / start
+function resetGame(){
+  obstacles = [];
+  coins = [];
+  spawnTimer = 0;
+  coinTimer = 0;
+  scrollSpeed = 600;
+  spawnInterval = 0.9;
+  distance = 0;
+  score = 0;
+  player.lane = 1;
+  player.x = lanes[player.lane];
+  player.z = 0;
+  player.vy = 0;
+  player.onGround = true;
+  gameState = 'playing';
+  running = true;
+  gameOverDiv.style.display = 'none';
+  lastTime = now();
+  requestAnimationFrame(loop);
+}
+
+// Spawn obstacle
+function spawnObstacle(){
+  const lane = Math.floor(Math.random()*3);
+  const w = randRange(80, 140);
+  const h = randRange(80, 140);
+  obstacles.push({lane, y: -200, w, h, hit:false});
+}
+
+// Spawn coin
+function spawnCoin(){
+  const lane = Math.floor(Math.random()*3);
+  coins.push({lane, y: -150, r:20});
+}
+
+// Collision helpers
+function rectsOverlap(ax,ay,aw,ah, bx,by,bw,bh){
+  return !(bx>ax+aw || bx+bw<ax || by>ay+ah || by+bh<ay);
+}
+
+// Input handling
+document.addEventListener('keydown', e=>{
+  if(gameState !== 'playing') return;
+  if(['ArrowLeft','a','A'].includes(e.key)) moveLeft();
+  if(['ArrowRight','d','D'].includes(e.key)) moveRight();
+  if(['ArrowUp','w','W',' '].includes(e.key)) jump();
+});
+
+btnLeft.addEventListener('touchstart', e=>{ e.preventDefault(); moveLeft(); });
+btnRight.addEventListener('touchstart', e=>{ e.preventDefault(); moveRight(); });
+btnJump.addEventListener('touchstart', e=>{ e.preventDefault(); jump(); });
+
+btnLeft.addEventListener('mousedown', e=>moveLeft());
+btnRight.addEventListener('mousedown', e=>moveRight());
+btnJump.addEventListener('mousedown', e=>jump());
+
+restartBtn.addEventListener('click', resetGame);
+
+// Touch swipe detection
+let touchStartX=0, touchStartY=0, touchStartT=0;
+canvas.addEventListener('touchstart', e=>{
+  if(e.touches.length === 1){
+    touchStartX = e.touches[0].clientX;
+    touchStartY = e.touches[0].clientY;
+    touchStartT = now();
+  }
+});
+canvas.addEventListener('touchend', e=>{
+  const t = now();
+  const dt = t - touchStartT;
+  if(!e.changedTouches || e.changedTouches.length===0) return;
+  const dx = e.changedTouches[0].clientX - touchStartX;
+  const dy = e.changedTouches[0].clientY - touchStartY;
+  const absDx = Math.abs(dx), absDy = Math.abs(dy);
+  if(absDx > 40 && absDx > absDy){
+    if(dx < 0) moveLeft(); else moveRight();
+  } else {
+    // tap for jump if short swipe or tap
+    if(dt < 0.6 && Math.hypot(dx,dy) < 40) jump();
+  }
+});
+
+// Movement functions
+function moveLeft(){
+  if(player.lane > 0){
+    player.lane--;
+    player.x = lanes[player.lane];
+  }
+}
+function moveRight(){
+  if(player.lane < 2){
+    player.lane++;
+    player.x = lanes[player.lane];
+  }
+}
+function jump(){
+  if(player.onGround){
+    player.vy = jumpSpeed;
+    player.onGround = false;
+  }
+}
+
+// Main loop
+function loop(ts){
+  if(!running) return;
+  const t = now();
+  delta = Math.min(0.05, t - lastTime);
+  lastTime = t;
+  update(delta);
+  render();
+  if(gameState === 'playing') requestAnimationFrame(loop);
+}
+
+// Update game state
+function update(dt){
+  // speed up gradually with distance
+  distance += scrollSpeed * dt;
+  if(distance > 0){
+    scrollSpeed = 600 + Math.floor(distance / 1000) * 25; // incremental
+    spawnInterval = Math.max(0.5, 0.9 - distance/4000); // spawn faster over time
+  }
+
+  // spawn obstacles
+  spawnTimer += dt;
+  if(spawnTimer >= spawnInterval){
+    spawnTimer = 0;
+    // sometimes spawn multiple near each other; check not to block all lanes
+    if(Math.random() < 0.15) spawnObstacle();
+    spawnObstacle();
+  }
+
+  // spawn coins
+  coinTimer += dt;
+  if(coinTimer >= coinInterval){
+    coinTimer = 0;
+    if(Math.random() < 0.9) spawnCoin();
+  }
+
+  // update obstacles and coins (move them down)
+  for(let ob of obstacles){
+    ob.y += scrollSpeed * dt;
+  }
+  for(let c of coins){
+    c.y += scrollSpeed * dt;
+  }
+
+  // player vertical physics
+  player.vy += gravity * dt;
+  player.z += player.vy * dt;
+  // ground baseline condition
+  if(player.z > 0){
+    player.z = 0;
+    player.vy = 0;
+    player.onGround = true;
+  }
+
+  // collisions - check obstacles at player's lane
+  // player screen position: x = player.x, y = player.y + player.z (z is negative when jumping)
+  const px = player.x - player.width/2;
+  const py = player.y + player.z - player.height;
+  const pw = player.width;
+  const ph = player.height;
+
+  // obstacles collision
+  for(let ob of obstacles){
+    const ox = lanes[ob.lane] - ob.w/2;
+    const oy = ob.y;
+    if(rectsOverlap(px, py, pw, ph, ox, oy, ob.w, ob.h)){
+      // collision -> game over
+      endGame();
+      return;
+    }
+  }
+
+  // coin collection
+  for(let i = coins.length-1; i>=0; i--){
+    const c = coins[i];
+    const cx = lanes[c.lane];
+    const cy = c.y;
+    const dist = Math.hypot(cx - player.x, cy - (player.y + player.z - player.height/2));
+    if(dist < c.r + 30){
+      coins.splice(i,1);
+      score += 10;
+      // small speed boost when pick coin sometimes
+      if(Math.random() < 0.12) scrollSpeed += 20;
+    } else if(c.y > H + 200){
+      coins.splice(i,1);
+    }
+  }
+
+  // remove passed obstacles
+  for(let i=obstacles.length-1;i>=0;i--){
+    if(obstacles[i].y > H + 300) obstacles.splice(i,1);
+  }
+
+  // update score by distance & coins
+  score += Math.floor(scrollSpeed * dt / 100);
+  scoreEl.textContent = 'Score: ' + score;
+}
+
+// End game
+function endGame(){
+  gameState = 'over';
+  running = false;
+  // update highscore
+  if(score > highscore){
+    highscore = score;
+    localStorage.setItem('miniRunnerHigh', highscore);
+  }
+  finalScore.textContent = 'Skor: ' + score;
+  document.getElementById('high').textContent = 'High: ' + highscore;
+  gameOverDiv.style.display = 'flex';
+}
+
+// Rendering
+function render(){
+  // clear
+  ctx.clearRect(0,0,W,H);
+
+  // draw ground perspective stripes
+  drawRoad();
+
+  // draw coins
+  for(let c of coins){
+    const x = lanes[c.lane];
+    const y = c.y;
+    drawCoin(x,y,c.r);
+  }
+
+  // draw obstacles
+  for(let ob of obstacles){
+    const x = lanes[ob.lane];
+    const y = ob.y;
+    drawObstacle(x, y, ob.w, ob.h);
+  }
+
+  // draw player (simple rectangle with shadow)
+  const playerScreenY = player.y + player.z;
+  // shadow
+  const shadowSize = 0.5 + Math.max(0, -player.z) / 200;
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.beginPath();
+  ctx.ellipse(player.x, player.y + 8, player.width*0.6*shadowSize, 18*shadowSize, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  // player body
+  ctx.fillStyle = player.color;
+  roundRect(ctx, player.x - player.width/2, playerScreenY - player.height, player.width, player.height, 14);
+  ctx.fill();
+
+  // simple face
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(player.x-18, playerScreenY - player.height + 30, 12, 12);
+  ctx.fillRect(player.x+6, playerScreenY - player.height + 30, 12, 12);
+
+  // HUD drawn in DOM (so not here)
+}
+
+// Draw road / lanes
+function drawRoad(){
+  // background gradient already present; draw 3 lane separators perspective
+  const horizonY = H*0.12;
+  ctx.save();
+  // draw vanishing point lines
+  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+  ctx.lineWidth = 1;
+  for(let i=0;i<80;i++){
+    const t = i/80;
+    const y = horizonY + t*(H - horizonY);
+    ctx.beginPath();
+    // dashed look
+    ctx.moveTo(W*0.05, y);
+    ctx.lineTo(W*0.95, y+2);
+    ctx.stroke();
+  }
+  // draw vertical lane markers (soft)
+  for(let i=0;i<3;i++){
+    const x = lanes[i];
+    ctx.fillStyle = 'rgba(255,255,255,0.03)';
+    ctx.beginPath();
+    ctx.ellipse(x, H*0.5, laneWidth*0.9, H*0.6, 0, 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+// Draw obstacle as crate
+function drawObstacle(x,y,w,h){
+  ctx.save();
+  ctx.translate(x, y);
+  // body
+  ctx.fillStyle = '#8b3a2a';
+  roundRect(ctx, -w/2, 0, w, h, 8);
+  ctx.fill();
+  // lines
+  ctx.strokeStyle = 'rgba(0,0,0,0.18)';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(-w/2+8, 8);
+  ctx.lineTo(w/2-8, 8);
+  ctx.moveTo(-w/2+8, 20);
+  ctx.lineTo(w/2-8, 20);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+// Draw coin
+function drawCoin(x,y,r){
+  ctx.save();
+  ctx.translate(x,y);
+  ctx.beginPath();
+  ctx.fillStyle = '#ffd33d';
+  ctx.ellipse(0,0,r*0.9, r*0.9, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.fillStyle = '#e6b800';
+  ctx.font = (r*0.9) + 'px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('¢', 0, 0);
+  ctx.restore();
+}
+
+// Rounded rect helper
+function roundRect(ctx, x, y, w, h, r){
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// Resize canvas CSS pixel ratio support
+function adaptSize(){
+  const ratio = window.devicePixelRatio || 1;
+  // Keep internal resolution constant (W x H), canvas CSS sized by container
+  const container = document.getElementById('gameContainer');
+  const rect = container.getBoundingClientRect();
+  canvas.style.width = rect.width + 'px';
+  canvas.style.height = rect.height + 'px';
+}
+window.addEventListener('resize', adaptSize);
+adaptSize();
+
+// Start
+resetGame();
+
+// Pause when tab hidden
+document.addEventListener('visibilitychange', ()=>{
+  if(document.hidden){
+    running = false;
+  } else if(gameState==='playing'){
+    running = true;
+    lastTime = now();
+    requestAnimationFrame(loop);
+  }
+});
+
+// Allow clicking canvas to jump on desktop
+canvas.addEventListener('mousedown', e=>{ jump(); });
+
+// small helpful note: pause with P
+document.addEventListener('keydown', e=>{
+  if(e.key.toLowerCase()==='p'){
+    running = !running;
+    if(running) { lastTime = now(); requestAnimationFrame(loop); }
+  }
+});
+</script>
+</body>
+</html>
